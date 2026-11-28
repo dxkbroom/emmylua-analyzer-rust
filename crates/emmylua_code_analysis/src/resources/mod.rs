@@ -1,11 +1,12 @@
 mod best_resource_path;
+pub(crate) mod environment;
 
 use std::path::{Path, PathBuf};
 
 pub use best_resource_path::get_best_resources_dir;
 use include_dir::{Dir, DirEntry, include_dir};
 
-use crate::{LuaFileInfo, TestFrameworkAddon, get_locale_code, load_workspace_files};
+use crate::{LuaFileInfo, get_locale_code, load_workspace_files};
 
 static RESOURCE_DIR: Dir = include_dir!("$CARGO_MANIFEST_DIR/resources");
 const VERSION: &str = env!("CARGO_PKG_VERSION");
@@ -63,35 +64,7 @@ pub fn load_resource_std(
 
 fn is_addon_resource(path: &str) -> bool {
     Path::new(path).starts_with(ADDONS_DIR)
-}
-
-/// Load one built-in addon bundle (`resources/addons/<name>`).
-///
-/// Returns the addon root (under `resources_root`, so it matches the files the LSP dumps to
-/// disk) and its `.lua` files. Contents always come from the bundled copy.
-pub fn load_resource_addon(
-    resources_root: &Path,
-    addon: TestFrameworkAddon,
-) -> (PathBuf, Vec<LuaFileInfo>) {
-    let relative = Path::new(ADDONS_DIR).join(addon.dir_name());
-    let root = resources_root.join(&relative);
-    let mut files = Vec::new();
-    if let Some(dir) = RESOURCE_DIR.get_dir(&relative) {
-        walk_resource_dir(dir, &mut files);
-    }
-    let files = files
-        .into_iter()
-        .filter(|file| file.path.ends_with(".lua"))
-        .map(|file| LuaFileInfo {
-            path: resources_root
-                .join(&file.path)
-                .to_str()
-                .expect("UTF-8 paths")
-                .to_string(),
-            content: file.content,
-        })
-        .collect();
-    (root, files)
+        || Path::new(path).starts_with(environment::ENVIRONMENTS_DIR)
 }
 
 fn remove_jit_resource(files: &mut Vec<LuaFileInfo>) {

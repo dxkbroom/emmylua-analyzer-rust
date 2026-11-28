@@ -68,6 +68,8 @@ pub enum LuaAst {
     LuaDocTagAlias(LuaDocTagAlias),
     LuaDocTagType(LuaDocTagType),
     LuaDocTagParam(LuaDocTagParam),
+    LuaDocTagEnv(LuaDocTagEnv),
+    LuaDocTagParamEnv(LuaDocTagParamEnv),
     LuaDocTagReturn(LuaDocTagReturn),
     LuaDocTagReturnOverload(LuaDocTagReturnOverload),
     LuaDocTagOverload(LuaDocTagOverload),
@@ -162,6 +164,8 @@ impl LuaAstNode for LuaAst {
             LuaAst::LuaDocTagAlias(node) => node.syntax(),
             LuaAst::LuaDocTagType(node) => node.syntax(),
             LuaAst::LuaDocTagParam(node) => node.syntax(),
+            LuaAst::LuaDocTagEnv(node) => node.syntax(),
+            LuaAst::LuaDocTagParamEnv(node) => node.syntax(),
             LuaAst::LuaDocTagReturn(node) => node.syntax(),
             LuaAst::LuaDocTagReturnOverload(node) => node.syntax(),
             LuaAst::LuaDocTagOverload(node) => node.syntax(),
@@ -266,6 +270,8 @@ impl LuaAstNode for LuaAst {
                 | LuaSyntaxKind::DocTagAlias
                 | LuaSyntaxKind::DocTagType
                 | LuaSyntaxKind::DocTagParam
+                | LuaSyntaxKind::DocTagEnv
+                | LuaSyntaxKind::DocTagParamEnv
                 | LuaSyntaxKind::DocTagReturn
                 | LuaSyntaxKind::DocTagReturnOverload
                 | LuaSyntaxKind::DocTagOverload
@@ -386,6 +392,10 @@ impl LuaAstNode for LuaAst {
             LuaSyntaxKind::DocTagAlias => LuaDocTagAlias::cast(syntax).map(LuaAst::LuaDocTagAlias),
             LuaSyntaxKind::DocTagType => LuaDocTagType::cast(syntax).map(LuaAst::LuaDocTagType),
             LuaSyntaxKind::DocTagParam => LuaDocTagParam::cast(syntax).map(LuaAst::LuaDocTagParam),
+            LuaSyntaxKind::DocTagEnv => LuaDocTagEnv::cast(syntax).map(LuaAst::LuaDocTagEnv),
+            LuaSyntaxKind::DocTagParamEnv => {
+                LuaDocTagParamEnv::cast(syntax).map(LuaAst::LuaDocTagParamEnv)
+            }
             LuaSyntaxKind::DocTagReturn => {
                 LuaDocTagReturn::cast(syntax).map(LuaAst::LuaDocTagReturn)
             }

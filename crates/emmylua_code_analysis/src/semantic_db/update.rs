@@ -167,6 +167,11 @@ pub(crate) fn rebuild_file_after_write(
         .map(|cache| Arc::clone(&cache.references));
 
     let facts = build_file_facts(db, file_id, &text);
+    if facts.has_callback_environment {
+        db.callback_environment_files.insert(file_id);
+    } else {
+        db.callback_environment_files.remove(&file_id);
+    }
     let workspace_id = file_workspace_id_for_path(db.workspace_roots().as_ref(), path.as_deref());
 
     // Facts must be visible before flow/export builders run.
@@ -258,6 +263,7 @@ pub(crate) fn rebuild_file_after_remove(
     old_references: Option<Arc<FileReferences>>,
     old_module_entry: Option<ModuleEntry>,
 ) {
+    db.callback_environment_files.remove(&file_id);
     db.files.remove(&file_id);
     db.refresh_module_fallback_root();
 
@@ -305,6 +311,7 @@ pub(crate) fn rebuild_all_caches(db: &mut SemanticDatabase) {
     db.refresh_module_fallback_root();
     if db.config().is_none() {
         db.files.clear();
+        db.callback_environment_files.clear();
         db.workspace_index = WorkspaceIndexCache::new();
         return;
     }
@@ -312,6 +319,7 @@ pub(crate) fn rebuild_all_caches(db: &mut SemanticDatabase) {
     // call `file_workspace_id()`, which must observe the current roots instead of
     // a stale cached `FileCache.workspace_id`.
     db.files.clear();
+    db.callback_environment_files.clear();
     let file_ids = db.vfs.file_ids();
 
     let mut files = HashMap::with_capacity(file_ids.len());
@@ -335,6 +343,11 @@ pub(crate) fn rebuild_all_caches(db: &mut SemanticDatabase) {
             },
         );
     }
+    db.callback_environment_files.extend(
+        files
+            .iter()
+            .filter_map(|(&id, cache)| cache.facts.has_callback_environment.then_some(id)),
+    );
     db.files = files;
     for file_id in file_ids.iter().copied() {
         if db.file_data(file_id).is_none() {

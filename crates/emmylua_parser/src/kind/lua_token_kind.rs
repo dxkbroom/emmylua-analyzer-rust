@@ -128,9 +128,11 @@ pub enum LuaTokenKind {
     TkTagAlias,     // alias
     TkTagModule,    // module
 
-    TkTagField,          // field
-    TkTagType,           // type
-    TkTagParam,          // param
+    TkTagField, // field
+    TkTagType,  // type
+    TkTagParam, // param
+    TkTagEnv,
+    TkTagParamEnv,
     TkTagReturn,         // return
     TkTagOverload,       // overload
     TkTagGeneric,        // generic

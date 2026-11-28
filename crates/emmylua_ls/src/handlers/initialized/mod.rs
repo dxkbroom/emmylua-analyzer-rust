@@ -114,12 +114,8 @@ pub async fn init_analysis(
         Some("Loading workspace files".to_string()),
     );
 
+    let config_root = workspace_folders.first().map(|folder| folder.root.clone());
     let workspace_folders = build_workspace_folders(&workspace_folders, emmyrc.as_ref());
-    let emmyrc = {
-        let mut emmyrc = emmyrc.as_ref().clone();
-        emmyrc.detect_test_framework(&workspace_folders);
-        Arc::new(emmyrc)
-    };
 
     status_bar.update_progress_task(
         ProgressTask::LoadWorkspace,
@@ -141,7 +137,7 @@ pub async fn init_analysis(
     }
 
     // Only write critical section: update config / workspace roots / file set, then broadcast the new snapshot.
-    let removed_uris = analysis
+    let (removed_uris, config_errors) = analysis
         .update(|analysis| {
             analysis.update_config(emmyrc.clone());
             for workspace in &workspace_folders {
@@ -153,11 +149,10 @@ pub async fn init_analysis(
                     analysis.add_main_workspace(workspace.root.clone());
                 }
             }
-            // Built-in test framework addons (busted/luassert) are reloaded with the workspace,
-            // so toggling `test.framework` in .emmyrc.json applies without a restart.
             let mut files = files;
-            files.extend(analysis.add_test_framework_workspaces());
-            analysis.reload_workspace_files(files, open_files)
+            files.extend(analysis.add_environment_provider_workspaces());
+            let removed = analysis.reload_workspace_files(files, open_files);
+            (removed, analysis.environment_configuration_errors())
         })
         .await;
 
@@ -170,6 +165,10 @@ pub async fn init_analysis(
         ProgressTask::LoadWorkspace,
         Some("Indexing complete".to_string()),
     );
+
+    if let Some(root) = config_root {
+        file_diagnostic.publish_environment_config_errors(&root, config_errors);
+    }
 
     if !lsp_features.supports_pull_diagnostic() {
         for uri in removed_uris {

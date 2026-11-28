@@ -20,6 +20,8 @@ pub enum LuaDocTag {
     AttributeUse(LuaDocTagAttributeUse),
     Type(LuaDocTagType),
     Param(LuaDocTagParam),
+    Env(LuaDocTagEnv),
+    ParamEnv(LuaDocTagParamEnv),
     Return(LuaDocTagReturn),
     ReturnOverload(LuaDocTagReturnOverload),
     Overload(LuaDocTagOverload),
@@ -56,6 +58,8 @@ impl LuaAstNode for LuaDocTag {
             LuaDocTag::Alias(it) => it.syntax(),
             LuaDocTag::Type(it) => it.syntax(),
             LuaDocTag::Param(it) => it.syntax(),
+            LuaDocTag::Env(it) => it.syntax(),
+            LuaDocTag::ParamEnv(it) => it.syntax(),
             LuaDocTag::Return(it) => it.syntax(),
             LuaDocTag::ReturnOverload(it) => it.syntax(),
             LuaDocTag::Overload(it) => it.syntax(),
@@ -95,6 +99,8 @@ impl LuaAstNode for LuaDocTag {
             || kind == LuaSyntaxKind::DocTagAlias
             || kind == LuaSyntaxKind::DocTagType
             || kind == LuaSyntaxKind::DocTagParam
+            || kind == LuaSyntaxKind::DocTagEnv
+            || kind == LuaSyntaxKind::DocTagParamEnv
             || kind == LuaSyntaxKind::DocTagReturn
             || kind == LuaSyntaxKind::DocTagReturnOverload
             || kind == LuaSyntaxKind::DocTagOverload
@@ -146,6 +152,10 @@ impl LuaAstNode for LuaDocTag {
             }
             LuaSyntaxKind::DocTagParam => {
                 Some(LuaDocTag::Param(LuaDocTagParam::cast(syntax).unwrap()))
+            }
+            LuaSyntaxKind::DocTagEnv => LuaDocTagEnv::cast(syntax).map(LuaDocTag::Env),
+            LuaSyntaxKind::DocTagParamEnv => {
+                LuaDocTagParamEnv::cast(syntax).map(LuaDocTag::ParamEnv)
             }
             LuaSyntaxKind::DocTagReturn => {
                 Some(LuaDocTag::Return(LuaDocTagReturn::cast(syntax).unwrap()))
@@ -1697,5 +1707,93 @@ impl LuaDocTagAttributeUse {
     /// Gets all used attributes.
     pub fn get_attribute_uses(&self) -> LuaAstChildren<LuaDocAttributeUse> {
         self.children()
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+pub struct LuaDocTagEnv {
+    syntax: LuaSyntaxNode,
+}
+
+impl LuaAstNode for LuaDocTagEnv {
+    fn syntax(&self) -> &LuaSyntaxNode {
+        &self.syntax
+    }
+
+    fn can_cast(kind: LuaSyntaxKind) -> bool {
+        kind == LuaSyntaxKind::DocTagEnv
+    }
+
+    fn cast(syntax: LuaSyntaxNode) -> Option<Self> {
+        Self::can_cast(syntax.kind().into()).then_some(Self { syntax })
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+pub struct LuaDocTagParamEnv {
+    syntax: LuaSyntaxNode,
+}
+
+impl LuaAstNode for LuaDocTagParamEnv {
+    fn syntax(&self) -> &LuaSyntaxNode {
+        &self.syntax
+    }
+
+    fn can_cast(kind: LuaSyntaxKind) -> bool {
+        kind == LuaSyntaxKind::DocTagParamEnv
+    }
+
+    fn cast(syntax: LuaSyntaxNode) -> Option<Self> {
+        Self::can_cast(syntax.kind().into()).then_some(Self { syntax })
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+pub struct LuaDocEnvSpec {
+    syntax: LuaSyntaxNode,
+}
+
+impl LuaAstNode for LuaDocEnvSpec {
+    fn syntax(&self) -> &LuaSyntaxNode {
+        &self.syntax
+    }
+
+    fn can_cast(kind: LuaSyntaxKind) -> bool {
+        kind == LuaSyntaxKind::DocEnvSpec
+    }
+
+    fn cast(syntax: LuaSyntaxNode) -> Option<Self> {
+        Self::can_cast(syntax.kind().into()).then_some(Self { syntax })
+    }
+}
+
+impl LuaDocTagEnv {
+    pub fn is_chunk(&self) -> bool {
+        self.token::<LuaNameToken>()
+            .is_some_and(|name| name.get_name_text() == "chunk")
+    }
+
+    pub fn environment(&self) -> Option<LuaDocEnvSpec> {
+        self.child()
+    }
+}
+
+impl LuaDocTagParamEnv {
+    pub fn parameter(&self) -> Option<LuaNameToken> {
+        self.token()
+    }
+
+    pub fn environment(&self) -> Option<LuaDocEnvSpec> {
+        self.child()
+    }
+}
+
+impl LuaDocEnvSpec {
+    pub fn provider(&self) -> Option<LuaStringToken> {
+        self.token()
+    }
+
+    pub fn environment_type(&self) -> Option<LuaDocType> {
+        self.child()
     }
 }

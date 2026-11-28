@@ -300,14 +300,17 @@ pub fn substitute(ty: &LuaType, bindings: &TplBindings) -> LuaType {
                 .map(|(name, ty)| (name.clone(), ty.as_ref().map(|t| substitute(t, bindings))))
                 .collect();
             let ret = substitute(fun.get_ret(), bindings);
-            DocFunction(Rc::new(LuaFunctionType::new(
-                fun.get_async_state(),
-                fun.is_colon_define(),
-                fun.is_variadic(),
-                params,
-                ret,
-                Some(fun.get_generic_params().to_vec()),
-            )))
+            DocFunction(Rc::new(
+                LuaFunctionType::new(
+                    fun.get_async_state(),
+                    fun.is_colon_define(),
+                    fun.is_variadic(),
+                    params,
+                    ret,
+                    Some(fun.get_generic_params().to_vec()),
+                )
+                .with_environment(fun.environment().map(|ty| substitute(ty, bindings))),
+            ))
         }
         Union(union) => {
             let types = union

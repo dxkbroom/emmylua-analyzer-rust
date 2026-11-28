@@ -23,6 +23,8 @@ pub const DOC_TAGS: &[&str] = &[
     "version",
     "as",
     "nodiscard",
+    "env",
+    "paramenv",
     "operator",
     "module",
     "namespace",

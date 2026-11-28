@@ -55,11 +55,41 @@ fn complete_provider(builder: &mut CompletionBuilder) -> Option<()> {
     };
 
     let mut duplicated_name = HashSet::new();
-    if has_std_library(&builder.semantic_model) {
-        add_builtin_types(builder, &mut duplicated_name);
+    if let Some(environment) = builder
+        .semantic_model
+        .environment_at(builder.position_offset)
+    {
+        add_local_env(builder, &mut duplicated_name);
+        let trigger = builder.get_trigger_text();
+        for member in builder.semantic_model.environment_members(&environment) {
+            let Some(name) = member.key.get_name() else {
+                continue;
+            };
+            if env_check_match_word(&trigger, name) && duplicated_name.insert(name.to_owned()) {
+                if let Some(id) = member.id {
+                    add_decl_completion(builder, &id, name, &member.typ);
+                } else {
+                    builder.add_completion_item(CompletionItem {
+                        label: name.to_owned(),
+                        kind: Some(CompletionItemKind::FIELD),
+                        ..CompletionItem::default()
+                    });
+                }
+            }
+        }
+        if builder
+            .semantic_model
+            .environment_has_global_fallback(&environment)
+        {
+            add_global_env(builder, &mut duplicated_name);
+        }
+    } else {
+        if has_std_library(&builder.semantic_model) {
+            add_builtin_types(builder, &mut duplicated_name);
+        }
+        add_local_env(builder, &mut duplicated_name);
+        add_global_env(builder, &mut duplicated_name);
     }
-    add_local_env(builder, &mut duplicated_name);
-    add_global_env(builder, &mut duplicated_name);
     builder.env_duplicate_name.extend(duplicated_name);
 
     Some(())
@@ -185,6 +215,9 @@ pub fn add_global_env(
             continue;
         };
         for global in exports.globals.iter() {
+            if model.is_environment_scoped_decl(&global.decl) {
+                continue;
+            }
             globals.push((global.decl.clone(), global.name.to_string()));
         }
     }

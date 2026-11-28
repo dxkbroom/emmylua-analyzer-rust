@@ -241,6 +241,24 @@ fn check_call(
     if !semantic_model.is_callee_version_visible(&callee) {
         return;
     }
+    if let Some((function, provided)) =
+        semantic_model.explicitly_rebound_environment(call_expr, &callee)
+    {
+        let candidates = semantic_model.callable_candidates_for_expr(&function);
+        if !candidates.is_empty()
+            && candidates.iter().all(|candidate| {
+                candidate.environment().is_some_and(|required| {
+                    semantic_model.known_environment_mismatch(&provided, required)
+                })
+            })
+        {
+            context.add_diagnostic(
+                DiagnosticCode::ParamTypeMismatch,
+                callee.get_range(),
+                "the environment installed by setfenv does not satisfy the function's environment contract",
+            );
+        }
+    }
     let analysis = semantic_model.call_site_analysis(call_expr);
     let candidates = analysis.candidates;
 

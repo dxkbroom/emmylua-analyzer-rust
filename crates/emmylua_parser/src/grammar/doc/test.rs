@@ -3808,4 +3808,46 @@ Syntax(Chunk)@0..47
 
         assert!(errors.is_empty());
     }
+    #[test]
+    fn environment_contracts_preserve_function_type_text_and_indices() {
+        use crate::{LuaAstNode, LuaDocFuncType, LuaDocTag, LuaDocType};
+        let source = r#"
+---@env (chunk) provider("build-1", BuildEnv)
+---@param callback fun() env(BuildEnv)
+---@paramenv callback BuildEnv
+---@return fun() [env(BuildEnv)]: fun() [env(OtherEnv)]
+local function f(callback) end
+---@alias Indexed fun()[env]
+---@alias Array fun()[]
+"#;
+        let tree = LuaParser::parse(source, ParserConfig::default());
+        assert!(tree.get_errors().is_empty(), "{:?}", tree.get_errors());
+        let root = tree.get_red_root();
+        let tags: Vec<_> = root.descendants().filter_map(LuaDocTag::cast).collect();
+        let Some(LuaDocTag::Env(chunk)) = tags.first() else {
+            panic!("missing chunk environment");
+        };
+        assert!(chunk.is_chunk());
+        assert_eq!(
+            chunk.environment().unwrap().provider().unwrap().get_value(),
+            "build-1"
+        );
+        let functions: Vec<_> = root
+            .descendants()
+            .filter_map(LuaDocFuncType::cast)
+            .collect();
+        assert!(functions[0].environment().is_none());
+        let types = functions
+            .iter()
+            .filter_map(|function| function.environment())
+            .map(|spec| spec.environment_type().unwrap())
+            .filter_map(|ty| match ty {
+                LuaDocType::Name(name) => name.get_name_text(),
+                _ => None,
+            })
+            .collect::<Vec<_>>();
+        assert_eq!(types, ["BuildEnv", "OtherEnv"]);
+        assert!(tags.iter().any(|tag| matches!(tag, LuaDocTag::ParamEnv(_))));
+        assert!(root.to_string().contains("fun() env(BuildEnv)"));
+    }
 }

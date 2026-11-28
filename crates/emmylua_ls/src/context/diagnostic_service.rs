@@ -91,6 +91,65 @@ impl DiagnosticService {
         });
     }
 
+    pub(crate) fn publish_environment_config_errors(
+        &self,
+        root: &std::path::Path,
+        errors: Vec<(String, String)>,
+    ) {
+        let mut files: Vec<_> = [".emmyrc.lua", ".emmyrc.json", ".luarc.json"]
+            .into_iter()
+            .filter_map(|name| {
+                let path = root.join(name);
+                let uri = emmylua_code_analysis::file_path_to_uri(&path)?;
+                let text = std::fs::read_to_string(path).ok()?;
+                Some((uri, text, Vec::new()))
+            })
+            .collect();
+        for (key, message) in errors {
+            let needle = match serde_json::to_string(&key) {
+                Ok(needle) => needle,
+                Err(_) => continue,
+            };
+            let position = files.iter().enumerate().find_map(|(file, (_, text, _))| {
+                text.lines().enumerate().find_map(|(line, content)| {
+                    for (byte, _) in content.match_indices(&needle) {
+                        if content[byte + needle.len()..]
+                            .trim_start()
+                            .starts_with([':', ']'])
+                        {
+                            let column = content[..byte].encode_utf16().count() as u32;
+                            return Some((file, line as u32, column));
+                        }
+                    }
+                    None
+                })
+            });
+            let (file, line, column) = position.unwrap_or_default();
+            if let Some((_, _, diagnostics)) = files.get_mut(file) {
+                let length = position.map_or(0, |_| needle.encode_utf16().count() as u32);
+                diagnostics.push(Diagnostic {
+                    range: lsp_types::Range::new(
+                        lsp_types::Position::new(line, column),
+                        lsp_types::Position::new(line, column + length),
+                    ),
+                    severity: Some(lsp_types::DiagnosticSeverity::ERROR),
+                    source: Some("EmmyLua".to_owned()),
+                    message,
+                    ..Diagnostic::default()
+                });
+            } else {
+                log::error!("{message}");
+            }
+        }
+        for (uri, _, diagnostics) in files {
+            self.client.publish_diagnostics(PublishDiagnosticsParams {
+                uri,
+                diagnostics,
+                version: None,
+            });
+        }
+    }
+
     // todo add message show
     pub async fn add_files_diagnostic_task(&self, file_ids: Vec<FileId>, interval: u64) {
         for file_id in file_ids {

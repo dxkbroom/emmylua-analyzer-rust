@@ -266,6 +266,9 @@ pub(crate) struct TypeDefCache {
 
 #[derive(Default)]
 pub(crate) struct SemanticLocalCache {
+    pub(crate) callback_environment_in_progress: HashSet<(FileId, LuaSyntaxId)>,
+    pub(crate) callback_environments: HashMap<(FileId, LuaSyntaxId), Option<LuaType>>,
+    pub(crate) environment_scoped_decls: HashMap<SemanticId, bool>,
     /// Changes whenever a query reads an unfinished dependency. Most queries
     /// use this to decide whether a result can be cached. Type comparisons
     /// track completeness in their result, including discarded alternatives.

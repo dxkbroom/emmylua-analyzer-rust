@@ -66,7 +66,8 @@ impl VirtualWorkspace {
         let mut analysis = EmmyLuaAnalysis::new();
         analysis.update_config(Arc::new(emmyrc));
         analysis.init_std_lib(None);
-        analysis.load_test_framework_addons();
+        let provider_files = analysis.add_environment_provider_workspaces();
+        analysis.update_files_by_path(provider_files);
         let base = &generator.base;
         analysis.add_main_workspace(base.clone());
         VirtualWorkspace {

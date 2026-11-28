@@ -101,7 +101,6 @@ pub fn load_workspace(
         .collect::<Vec<WorkspaceFolder>>();
 
     let workspace_folders = build_workspace_folders(&workspace_folders, &emmyrc);
-    emmyrc.detect_test_framework(&workspace_folders);
 
     let mut analysis = EmmyLuaAnalysis::new();
     analysis.update_config(Arc::new(emmyrc));
@@ -124,8 +123,15 @@ pub fn load_workspace(
         .into_iter()
         .map(|file| file.into_tuple())
         .collect();
-    files.extend(analysis.add_test_framework_workspaces());
+    files.extend(analysis.add_environment_provider_workspaces());
     analysis.update_files_by_path(files);
+    let errors = analysis.environment_configuration_errors();
+    if !errors.is_empty() {
+        for (_, message) in errors {
+            log::error!("{message}");
+        }
+        return None;
+    }
 
     Some(analysis)
 }

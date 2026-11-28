@@ -195,6 +195,11 @@ impl<'b> LuaDocParser<'_, 'b> {
         &self.origin_text()[range.start_offset..range.end_offset()]
     }
 
+    pub(crate) fn current_line_tail(&self) -> &'b str {
+        let tail = &self.origin_text()[self.current_token_range.start_offset..];
+        tail.split_once(['\r', '\n']).map_or(tail, |(line, _)| line)
+    }
+
     pub fn origin_text(&self) -> &'b str {
         self.lua_parser.origin_text()
     }

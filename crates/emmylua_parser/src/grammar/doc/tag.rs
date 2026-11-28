@@ -8,7 +8,7 @@ use crate::{
 
 use super::{
     expect_token, if_token_bump, parse_description,
-    types::{parse_fun_type, parse_type, parse_type_list},
+    types::{parse_env_spec, parse_fun_type, parse_type, parse_type_list},
 };
 
 pub fn parse_tag(p: &mut LuaDocParser) {
@@ -38,6 +38,8 @@ fn parse_tag_detail(p: &mut LuaDocParser) -> DocParseResult {
         LuaTokenKind::TkTagField => parse_tag_field(p),
         LuaTokenKind::TkTagType => parse_tag_type(p),
         LuaTokenKind::TkTagParam => parse_tag_param(p),
+        LuaTokenKind::TkTagEnv => parse_tag_env(p),
+        LuaTokenKind::TkTagParamEnv => parse_tag_param_env(p),
         LuaTokenKind::TkTagReturn => parse_tag_return(p),
         LuaTokenKind::TkTagReturnOverload => parse_tag_return_overload(p),
         LuaTokenKind::TkTagReturnCast => parse_tag_return_cast(p),
@@ -344,6 +346,37 @@ fn parse_tag_type(p: &mut LuaDocParser) -> DocParseResult {
 // ---@param a number
 // ---@param a? number
 // ---@param ... string
+fn parse_tag_env(p: &mut LuaDocParser) -> DocParseResult {
+    p.set_lexer_state(LuaDocLexerState::Normal);
+    let tag = p.mark(LuaSyntaxKind::DocTagEnv);
+    p.bump();
+    if p.current_token() == LuaTokenKind::TkLeftParen
+        && p.current_line_tail()[1..]
+            .trim_start()
+            .strip_prefix("chunk")
+            .is_some_and(|tail| tail.trim_start().starts_with(')'))
+    {
+        p.bump();
+        expect_token(p, LuaTokenKind::TkName)?;
+        expect_token(p, LuaTokenKind::TkRightParen)?;
+    }
+    parse_env_spec(p)?;
+    p.set_lexer_state(LuaDocLexerState::Description);
+    parse_description(p);
+    Ok(tag.complete(p))
+}
+
+fn parse_tag_param_env(p: &mut LuaDocParser) -> DocParseResult {
+    p.set_lexer_state(LuaDocLexerState::Normal);
+    let tag = p.mark(LuaSyntaxKind::DocTagParamEnv);
+    p.bump();
+    expect_token(p, LuaTokenKind::TkName)?;
+    parse_env_spec(p)?;
+    p.set_lexer_state(LuaDocLexerState::Description);
+    parse_description(p);
+    Ok(tag.complete(p))
+}
+
 fn parse_tag_param(p: &mut LuaDocParser) -> DocParseResult {
     p.set_lexer_state(LuaDocLexerState::Normal);
     let m = p.mark(LuaSyntaxKind::DocTagParam);

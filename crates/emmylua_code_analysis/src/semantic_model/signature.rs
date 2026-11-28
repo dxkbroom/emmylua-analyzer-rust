@@ -92,21 +92,44 @@ impl<'db> SemanticModel<'db> {
     }
     /// Type of the module's exported value.
     pub fn type_of_module_export(&self) -> Option<LuaType> {
+        if let Some(facts) = self.file_facts() {
+            let has_environment =
+                facts.chunk_environment.is_some() || self.configured_environment().is_some();
+            match &facts.module_export {
+                ModuleExport::Decl { decl, .. }
+                    if has_environment
+                        || !facts.closure_environments.is_empty()
+                        || facts.has_callback_environment =>
+                {
+                    if let Some(signature) = self.type_of_decl_signature(decl) {
+                        return Some(LuaType::DocFunction(Rc::new(signature)));
+                    }
+                }
+                ModuleExport::Expr { value_syntax }
+                    if has_environment && value_syntax.get_kind() == LuaSyntaxKind::NameExpr =>
+                {
+                    return Some(self.type_of_expr(*value_syntax));
+                }
+                _ => {}
+            }
+        }
         let shell = self.analysis().module_export_type(self.view.file_id())?;
         Some(self.analysis().type_shell_lua(self.view.file_id(), &shell))
     }
-    /// require module name -> module export type (cross-file, projected as `LuaType`).
+    /// require module name -> module export type (cross-file, projected in the exporting file).
     pub fn require_module_type(&self, module_name: &str) -> LuaType {
-        let Some(module_file) = self
+        let files = self
             .analysis()
-            .module_file_from(module_name, self.view.file_id())
-        else {
-            return LuaType::Unknown;
-        };
-        let Some(shell) = self.analysis().module_export_type(module_file) else {
-            return LuaType::Unknown;
-        };
-        self.analysis().type_shell_lua(module_file, &shell)
+            .module_files_from(module_name, self.file_id());
+        let types: Vec<_> = files
+            .into_iter()
+            .filter_map(|file| self.model_for(file).type_of_module_export())
+            .collect();
+        if types.is_empty() || types.iter().any(LuaType::is_unknown) {
+            LuaType::Unknown
+        } else {
+            LuaType::from_vec(types)
+        }
     }
     /// require module name -> module file id (consumed by require_module_visibility checks).
     pub fn module_file_of(&self, module_name: &str) -> Option<FileId> {
@@ -116,7 +139,9 @@ impl<'db> SemanticModel<'db> {
     // -- Type / member association --
 
     pub fn resolve_owner(&self, owner: &SemanticId) -> Option<SemanticId> {
-        self.analysis().resolve_owner(owner.clone())
+        self.analysis()
+            .resolve_owner(owner.clone())
+            .filter(|id| !self.is_environment_scoped_decl(id))
     }
     pub(crate) fn resolve_owner_set(&self, owner: SemanticId) -> Vec<SemanticId> {
         if let Some(cached) = self.cache.borrow().resolve_owner_set.get(&owner) {
@@ -426,6 +451,7 @@ impl<'db> SemanticModel<'db> {
             ty = type_eval::expand_alias_generic(self, &ty);
             // Do not evaluate conditional types here: before function generics are substituted, `T extends ...` would incorrectly take the false branch.
             // Call sites/diagnostics should call `eval_conditionals` after bindings are substituted.
+            ty = self.apply_parameter_environment(signature, name, ty);
             if nullable_params.iter().any(|n| n == name) {
                 ty = LuaType::make_nullable(ty);
             }
@@ -535,6 +561,10 @@ impl<'db> SemanticModel<'db> {
                 params,
                 ret,
                 Some(generic_params),
+            )
+            .with_environment(
+                self.model_for(signature.file_id)
+                    .environment_at(closure_syntax.get_range().start()),
             ),
         ))
     }
@@ -1051,6 +1081,7 @@ impl<'db> SemanticModel<'db> {
             ty = infer::vm::bind_signature_generics(&ty, &generic_params);
             ty = type_eval::expand_alias_generic(self, &ty);
             // See `type_of_signature`: do not evaluate conditional types before function generics are substituted.
+            ty = self.apply_parameter_environment(signature, name, ty);
             if nullable_params.iter().any(|n| n == name) {
                 ty = LuaType::make_nullable(ty);
             }
@@ -1099,6 +1130,10 @@ impl<'db> SemanticModel<'db> {
                 params,
                 ret,
                 Some(generic_params),
+            )
+            .with_environment(
+                self.model_for(signature.file_id)
+                    .environment_at(closure_syntax.get_range().start()),
             ),
         ))
     }

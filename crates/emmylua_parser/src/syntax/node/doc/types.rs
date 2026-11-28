@@ -271,6 +271,10 @@ impl LuaAstNode for LuaDocFuncType {
 }
 
 impl LuaDocFuncType {
+    pub fn environment(&self) -> Option<super::LuaDocEnvSpec> {
+        self.child()
+    }
+
     pub fn is_async(&self) -> bool {
         match self.token::<LuaNameToken>() {
             Some(it) => it.get_name_text() == "async",

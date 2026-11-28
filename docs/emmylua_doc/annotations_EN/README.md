@@ -28,6 +28,7 @@ The following notation symbols are used in annotation syntax descriptions:
 
 ### Function Annotations
 - [`@param`](./param.md) - Parameter definition
+- [`@env` and `@paramenv`](./env.md) - Typed chunk, function, and callback environments
 - [`@return`](./return.md) - Return value definition
 - `@return_overload` (see [`@return`](./return.md)) - Correlated return tuples
 - [`@overload`](./overload.md) - Function overload

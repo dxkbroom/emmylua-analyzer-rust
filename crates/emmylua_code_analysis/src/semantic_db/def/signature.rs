@@ -105,6 +105,11 @@ pub enum SignatureAssertKind {
 pub struct SignatureDoc {
     /// `---@param name type`, keyed by name.
     pub param_types: Vec<(SmolStr, LuaSyntaxId)>,
+    pub(crate) param_environments: Vec<(
+        SmolStr,
+        crate::semantic_db::facts::EnvironmentSpec,
+        rowan::TextRange,
+    )>,
     /// Nullable parameter names from `---@param name? type` (merged with nil during projection).
     pub nullable_params: Vec<SmolStr>,
     /// `---@[constructor("init")]` attributes: parameter name -> constructor configuration.

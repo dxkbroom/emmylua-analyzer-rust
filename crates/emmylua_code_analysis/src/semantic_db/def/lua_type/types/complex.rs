@@ -99,6 +99,7 @@ pub struct LuaFunctionType {
     generic_params: Option<Vec<GenericTpl>>,
     params: Vec<(String, Option<LuaType>)>,
     ret: LuaType,
+    environment: Option<LuaType>,
 }
 
 impl LuaFunctionType {
@@ -118,7 +119,17 @@ impl LuaFunctionType {
             generic_params,
             params,
             ret,
+            environment: None,
         }
+    }
+
+    pub(crate) fn with_environment(mut self, environment: Option<LuaType>) -> Self {
+        self.environment = environment;
+        self
+    }
+
+    pub fn environment(&self) -> Option<&LuaType> {
+        self.environment.as_ref()
     }
 
     pub fn get_async_state(&self) -> AsyncState {

@@ -6,7 +6,10 @@
 use std::rc::Rc;
 use std::sync::Arc;
 
-use emmylua_parser::{LuaChunk, LuaDocType, LuaParseError, LuaSyntaxId, LuaSyntaxTree};
+use emmylua_parser::{
+    LuaAstNode, LuaChunk, LuaDocEnvSpec, LuaDocType, LuaParseError, LuaSyntaxId, LuaSyntaxKind,
+    LuaSyntaxTree,
+};
 use rowan::{TextRange, TextSize};
 use smol_str::SmolStr;
 
@@ -499,6 +502,12 @@ impl<'db> AnalysisView<'db> {
         let config = self.db.config()?;
         query::module_file_from(self.db, config, SmolStr::new(module_name), caller)
     }
+    pub(crate) fn module_files_from(&self, module_name: &str, caller: FileId) -> Vec<FileId> {
+        let Some(config) = self.db.config() else {
+            return Vec::new();
+        };
+        query::module_files_from(self.db, config, SmolStr::new(module_name), caller)
+    }
 
     // ── Types (named, scoped) ──
 
@@ -651,14 +660,29 @@ impl<'db> AnalysisView<'db> {
                         2 => AsyncState::Sync,
                         _ => AsyncState::None,
                     };
-                    LuaType::DocFunction(Rc::new(LuaFunctionType::new(
-                        async_state,
-                        fun.is_colon_define,
-                        fun.is_variadic,
-                        params,
-                        ret,
-                        Some(generic_params),
-                    )))
+                    let environment = fun.environment.and_then(|(file, start, end)| {
+                        let model = crate::SemanticModel::new(self.db, file);
+                        let tree = model.syntax_tree()?;
+                        let syntax = LuaSyntaxId::new(
+                            LuaSyntaxKind::DocEnvSpec.into(),
+                            TextRange::new(start.into(), end.into()),
+                        );
+                        let doc =
+                            LuaDocEnvSpec::cast(syntax.to_node_from_root(&tree.get_red_root())?)?;
+                        let spec = super::facts::EnvironmentSpec::from_doc(doc)?;
+                        Some(model.project_environment(&spec))
+                    });
+                    LuaType::DocFunction(Rc::new(
+                        LuaFunctionType::new(
+                            async_state,
+                            fun.is_colon_define,
+                            fun.is_variadic,
+                            params,
+                            ret,
+                            Some(generic_params),
+                        )
+                        .with_environment(environment),
+                    ))
                 }
                 // Anonymous table literal: projected to TableConst (preserves synthetic identity (file, range) for member queries).
                 TypeCandidate::Table(table_id) => LuaType::TableConst(InFiled::new(
@@ -754,8 +778,20 @@ impl<'db> AnalysisView<'db> {
                 params,
             )))
         } else {
-            let base_id = self.resolve_named_id(file_id, name);
-            LuaType::Generic(Rc::new(LuaGenericType::new(base_id, params)))
+            let bases = self.resolve_provider_type_variants(file_id, name);
+            if bases.is_empty() {
+                let base_id = self.resolve_named_id(file_id, name);
+                LuaType::Generic(Rc::new(LuaGenericType::new(base_id, params)))
+            } else {
+                LuaType::from_vec(
+                    bases
+                        .into_iter()
+                        .map(|base| {
+                            LuaType::Generic(Rc::new(LuaGenericType::new(base, params.clone())))
+                        })
+                        .collect(),
+                )
+            }
         }
     }
 
@@ -777,8 +813,41 @@ impl<'db> AnalysisView<'db> {
             "function" => LuaType::Function,
             "boolean" => LuaType::Boolean,
             "nil" => LuaType::Nil,
-            _ => LuaType::Ref(self.resolve_named_id(file_id, name)),
+            _ => {
+                let variants = self.resolve_provider_type_variants(file_id, name);
+                if variants.is_empty() {
+                    LuaType::Ref(self.resolve_named_id(file_id, name))
+                } else {
+                    LuaType::from_vec(variants.into_iter().map(LuaType::Ref).collect())
+                }
+            }
         }
+    }
+
+    pub(crate) fn resolve_provider_type_variants(
+        &self,
+        file_id: FileId,
+        name: &str,
+    ) -> Vec<LuaTypeDeclId> {
+        if self.db.environment_providers.is_empty() {
+            return Vec::new();
+        }
+        let Some(provider) = self.db.active_environment_provider(file_id) else {
+            return Vec::new();
+        };
+        let workspaces = self.db.provider_workspaces(provider);
+        if workspaces.len() <= 1 || self.resolve_type_def(file_id, name).is_some() {
+            return Vec::new();
+        }
+        workspaces
+            .into_iter()
+            .map(|provider| {
+                self.type_defs_in_scope(TypeScope::Internal(provider), name)
+                    .first()
+                    .map(|def| def.type_decl_id())
+            })
+            .collect::<Option<Vec<_>>>()
+            .unwrap_or_default()
     }
 
     pub(crate) fn resolve_named_id(&self, file_id: FileId, name: &str) -> LuaTypeDeclId {

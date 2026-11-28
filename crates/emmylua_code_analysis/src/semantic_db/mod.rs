@@ -124,6 +124,10 @@ pub struct SemanticDatabase {
     config: Option<Arc<Emmyrc>>,
     /// Main workspace root (used for require module name fallback).
     main_root: Option<PathBuf>,
+    pub(crate) environment_providers:
+        HashMap<String, crate::resources::environment::SelectedProvider>,
+    pub(crate) environment_provider_errors: HashMap<String, String>,
+    pub(crate) callback_environment_files: HashSet<FileId>,
     /// Registered workspace roots.
     workspace_roots: Arc<[WorkspaceRoot]>,
 
@@ -162,6 +166,9 @@ impl Default for SemanticDatabase {
         Self {
             config: None,
             main_root: None,
+            environment_providers: HashMap::new(),
+            environment_provider_errors: HashMap::new(),
+            callback_environment_files: HashSet::new(),
             workspace_roots: Arc::from(Vec::<WorkspaceRoot>::new()),
             all_workspace_ids: Arc::from(vec![WorkspaceId::Main]),
             workspace_lookup_order: Arc::from(vec![WorkspaceId::Main]),
@@ -371,6 +378,7 @@ impl SemanticDatabase {
         } else {
             None
         };
+        self.callback_environment_files.remove(&file_id);
         let (old_exports, old_references) = match self.files.remove(&file_id) {
             Some(cache) => (Some(cache.exports), Some(cache.references)),
             None => (None, None),
@@ -400,6 +408,51 @@ impl SemanticDatabase {
         // The fallback root participates in module-entry derivation, so rebuild
         // module shards/indexes instead of leaving cached entries stale.
         self.reset_file_facts_cache();
+    }
+
+    pub(crate) fn active_environment_provider(&self, file: FileId) -> Option<&str> {
+        if let Some(provider) = self
+            .file_facts_of(file)
+            .and_then(|facts| facts.chunk_environment.as_ref())
+            .and_then(|spec| spec.provider.as_deref())
+        {
+            return Some(provider);
+        }
+        let folder = self
+            .config()?
+            .workspace
+            .environments
+            .for_file(self.vfs.get_file_path(&file)?)?;
+        match folder {
+            crate::EmmyrcFolderEnvironment::Provider { provider, .. } => Some(provider),
+            crate::EmmyrcFolderEnvironment::Type(_) => None,
+        }
+    }
+
+    pub(crate) fn provider_workspaces(&self, provider: &str) -> Vec<WorkspaceId> {
+        self.environment_providers
+            .get(provider)
+            .into_iter()
+            .flat_map(|selection| &selection.releases)
+            .filter_map(|file| {
+                let root = file.entry.parent()?;
+                self.workspace_roots
+                    .iter()
+                    .find(|entry| entry.root == root)
+                    .map(|entry| entry.id)
+            })
+            .collect()
+    }
+
+    pub(crate) fn is_provider_workspace(&self, workspace: WorkspaceId) -> bool {
+        self.workspace_roots.iter().any(|root| {
+            root.id == workspace
+                && self
+                    .environment_providers
+                    .values()
+                    .flat_map(|selection| &selection.releases)
+                    .any(|entry| entry.entry.parent() == Some(root.root.as_path()))
+        })
     }
 
     pub fn main_root(&self) -> Option<PathBuf> {

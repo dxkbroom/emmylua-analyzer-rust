@@ -8,8 +8,8 @@
 use std::collections::HashSet;
 
 use emmylua_parser::{
-    LuaAstNode, LuaDocFuncType, LuaDocGenericType, LuaDocMappedType, LuaDocNameType, LuaDocType,
-    LuaSyntaxKind,
+    LuaAstNode, LuaDocEnvSpec, LuaDocFuncType, LuaDocGenericType, LuaDocMappedType, LuaDocNameType,
+    LuaDocType, LuaSyntaxKind,
 };
 use smol_str::SmolStr;
 
@@ -47,7 +47,51 @@ impl Checker for AnalyzeErrorChecker {
         // File-level generic name approximation (T declared in type defs and function signature docs).
         let file_generics = file_generic_names(semantic_model);
         for doc_type in root.descendants().filter_map(LuaDocType::cast) {
-            check_doc_type(context, semantic_model, &doc_type, &file_generics);
+            if doc_type.get_parent::<LuaDocEnvSpec>().is_none() {
+                check_doc_type(context, semantic_model, &doc_type, &file_generics);
+            }
+        }
+        for spec in root.descendants().filter_map(LuaDocEnvSpec::cast) {
+            if let Some(message) = semantic_model.environment_annotation_error(&spec) {
+                context.add_diagnostic(
+                    DiagnosticCode::AnnotationUsageError,
+                    spec.get_range(),
+                    message,
+                );
+            }
+        }
+        if let Some(facts) = semantic_model.file_facts() {
+            for signature in &facts.signatures {
+                let Some(docs) = &signature.docs else {
+                    continue;
+                };
+                for (param, _, range) in &docs.param_environments {
+                    let param_type = docs
+                        .param_types
+                        .iter()
+                        .find(|(name, _)| name == param)
+                        .filter(|_| signature.param_names.contains(param))
+                        .map(|(_, ty)| {
+                            semantic_model.project_doc_type(
+                                signature.file_id,
+                                *ty,
+                                &docs.generic_params,
+                            )
+                        });
+                    let message = match param_type
+                        .map(|ty| semantic_model.expand_alias_for_hover(&ty))
+                    {
+                        Some(crate::LuaType::DocFunction(fun)) if fun.environment().is_none() => {
+                            continue;
+                        }
+                        Some(crate::LuaType::DocFunction(_)) => "duplicate parameter environment",
+                        _ => {
+                            "@paramenv requires a named parameter with one documented function type"
+                        }
+                    };
+                    context.add_diagnostic(DiagnosticCode::AnnotationUsageError, *range, message);
+                }
+            }
         }
     }
 }
@@ -98,6 +142,13 @@ fn check_name_type(
         return;
     }
     let Some(def) = semantic_model.resolve_type_def(&name) else {
+        if !semantic_model
+            .analysis()
+            .resolve_provider_type_variants(semantic_model.file_id(), &name)
+            .is_empty()
+        {
+            return;
+        }
         context.add_diagnostic(
             DiagnosticCode::TypeNotFound,
             name_type.get_range(),

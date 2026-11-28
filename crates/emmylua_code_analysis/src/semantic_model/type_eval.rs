@@ -559,17 +559,20 @@ fn map_alias_children<'a>(
                 .map(|(k, v)| (map(k), map(v)))
                 .collect(),
         ))),
-        DocFunction(fun) => DocFunction(Rc::new(LuaFunctionType::new(
-            fun.get_async_state(),
-            fun.is_colon_define(),
-            fun.is_variadic(),
-            fun.get_params()
-                .iter()
-                .map(|(name, ty)| (name.clone(), ty.as_ref().map(&mut *map)))
-                .collect(),
-            map(fun.get_ret()),
-            Some(fun.get_generic_params().to_vec()),
-        ))),
+        DocFunction(fun) => DocFunction(Rc::new(
+            LuaFunctionType::new(
+                fun.get_async_state(),
+                fun.is_colon_define(),
+                fun.is_variadic(),
+                fun.get_params()
+                    .iter()
+                    .map(|(name, ty)| (name.clone(), ty.as_ref().map(&mut *map)))
+                    .collect(),
+                map(fun.get_ret()),
+                Some(fun.get_generic_params().to_vec()),
+            )
+            .with_environment(fun.environment().map(&mut *map)),
+        )),
         Variadic(variadic) => Variadic(Rc::new(match variadic.as_ref() {
             VariadicType::Base(base) => VariadicType::Base(map(base)),
             VariadicType::Repeat(base) => VariadicType::Repeat(map(base)),

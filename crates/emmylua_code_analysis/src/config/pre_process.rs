@@ -59,7 +59,7 @@ impl PreProcessContext {
             .collect()
     }
 
-    fn pre_process_path(&self, path: &str) -> String {
+    pub(super) fn pre_process_path(&self, path: &str) -> String {
         let mut path = path.to_string();
         path = self.replace_env_var(&path);
         // ${workspaceFolder}  == {workspaceFolder}
@@ -178,4 +178,24 @@ fn get_luarocks_deploy_dir() -> String {
             }
         })
         .unwrap_or_default()
+}
+
+pub(super) fn normalize_environment_folder(path: &str) -> String {
+    use std::path::{Component, Path};
+    let mut normalized = PathBuf::new();
+    for component in Path::new(path).components() {
+        match component {
+            Component::CurDir => {}
+            Component::ParentDir
+                if normalized.ends_with("..") || normalized.as_os_str().is_empty() =>
+            {
+                normalized.push(component.as_os_str());
+            }
+            Component::ParentDir => {
+                normalized.pop();
+            }
+            _ => normalized.push(component.as_os_str()),
+        }
+    }
+    normalized.to_string_lossy().into_owned()
 }

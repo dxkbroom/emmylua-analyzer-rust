@@ -61,6 +61,7 @@ impl TableId {
 /// Structured function type (`fun<T>(a: number): string`).
 #[derive(Debug, Clone, PartialEq, Eq, Hash, PartialOrd, Ord)]
 pub struct FunctionShell {
+    pub(crate) environment: Option<(FileId, u32, u32)>,
     pub params: Vec<TypeShell>,
     /// Parameter names (aligned with params; `...` is variadic).
     pub param_names: Vec<SmolStr>,
@@ -189,6 +190,7 @@ impl TypeShell {
     ) -> Self {
         Self {
             candidates: vec![TypeCandidate::Function(Arc::new(FunctionShell {
+                environment: None,
                 params,
                 param_names,
                 returns,
@@ -199,6 +201,19 @@ impl TypeShell {
                 is_variadic,
             }))],
         }
+    }
+
+    pub(crate) fn with_function_environment(
+        mut self,
+        file: FileId,
+        syntax: emmylua_parser::LuaSyntaxId,
+    ) -> Self {
+        if let [TypeCandidate::Function(function)] = &mut self.candidates[..] {
+            let range = syntax.get_range();
+            Arc::make_mut(function).environment =
+                Some((file, range.start().into(), range.end().into()));
+        }
+        self
     }
 
     /// Anonymous table literal candidate (synthetic owner).

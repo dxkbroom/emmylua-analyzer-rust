@@ -50,6 +50,12 @@ fn check_doc_func_type_compact_for_params(
     compact_func: &LuaFunctionType,
 ) -> TypeCheckResult {
     let mut checks = RequiredChecks::default();
+    if let (Some(required), Some(provided)) =
+        (source_func.environment(), compact_func.environment())
+        && context.model.known_environment_mismatch(provided, required)
+    {
+        return Err(context.mismatch(provided, required));
+    }
     for (source, target) in function_param_pairs(source_func, compact_func) {
         checks.require(check_general_type_compact(context, &source, &target))?;
     }

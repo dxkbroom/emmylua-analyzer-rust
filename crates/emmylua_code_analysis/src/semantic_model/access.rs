@@ -354,7 +354,22 @@ impl<'db> SemanticModel<'db> {
         if let Some(cached) = self.cache.borrow().resolve_name.get(&key) {
             return cached.clone();
         }
-        let result = self.view.resolve_name(offset);
+        let result = self
+            .file_facts()
+            .and_then(|facts| facts.name_use_at_offset(offset))
+            .and_then(|name_use| {
+                if self.lexical_environment_name(&name_use.name, offset) {
+                    return self.view.resolve_name(offset);
+                }
+                match self.environment_at(offset) {
+                    Some(environment) => self.environment_member(&environment, &name_use.name)?.id,
+                    None => self
+                        .view
+                        .resolve_name(offset)
+                        .filter(|id| !self.is_environment_scoped_decl(id))
+                        .or_else(|| self.global_decl(&name_use.name)),
+                }
+            });
         self.cache
             .borrow_mut()
             .resolve_name
@@ -439,16 +454,28 @@ impl<'db> SemanticModel<'db> {
     }
     /// Workspace global declaration (cross-file). The `Decl` key carries the declaring file.
     pub fn global_decl(&self, name: &str) -> Option<SemanticId> {
-        self.analysis().global_decl(name)
+        self.analysis()
+            .global_decl(name)
+            .filter(|id| !self.is_environment_scoped_decl(id))
+            .or_else(|| {
+                if self.db().callback_environment_files.is_empty() {
+                    return None;
+                }
+                self.global_decls_named_primary(name).into_iter().next()
+            })
     }
     /// Same-workspace global declarations with this name (overload candidates).
     pub fn global_decls_named_for_file(&self, file_id: FileId, name: &str) -> Vec<SemanticId> {
-        self.analysis().global_decls_named_for_file(file_id, name)
+        let mut decls = self.analysis().global_decls_named_for_file(file_id, name);
+        decls.retain(|id| !self.is_environment_scoped_decl(id));
+        decls
     }
 
     /// First non-empty workspace's global declarations with this name.
     pub fn global_decls_named_primary(&self, name: &str) -> Vec<SemanticId> {
-        self.analysis().global_decls_named_primary(name)
+        let mut decls = self.analysis().global_decls_named_primary(name);
+        decls.retain(|id| !self.is_environment_scoped_decl(id));
+        decls
     }
     pub fn decl_references(&self, decl: &SemanticId) -> Vec<LuaSyntaxId> {
         self.analysis()

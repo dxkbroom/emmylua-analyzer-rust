@@ -1,3 +1,5 @@
+use std::{collections::BTreeMap, path::Path};
+
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
@@ -22,6 +24,9 @@ pub struct EmmyrcWorkspace {
     #[serde(default)]
     /// Workspace roots. eg: ["src", "test"]
     pub workspace_roots: Vec<String>,
+    /// Typed Lua environments configured for this workspace.
+    #[serde(default)]
+    pub environments: EmmyrcEnvironments,
     // unused
     #[serde(default)]
     pub preload_file_size: i32,
@@ -53,6 +58,7 @@ impl Default for EmmyrcWorkspace {
             library: Vec::new(),
             packages: Vec::new(),
             workspace_roots: Vec::new(),
+            environments: EmmyrcEnvironments::default(),
             preload_file_size: 0,
             encoding: encoding_default(),
             module_map: Vec::new(),
@@ -115,4 +121,47 @@ fn reindex_duration_default() -> u64 {
 
 fn enable_reindex_default() -> bool {
     false
+}
+
+#[derive(Serialize, Deserialize, Debug, Default, JsonSchema, Clone)]
+pub struct EmmyrcEnvironments {
+    /// Names for individual versions of bundled environment definitions.
+    #[serde(default)]
+    pub providers: BTreeMap<String, EmmyrcEnvironmentProvider>,
+    /// Default environment types by directory. The nearest directory wins.
+    #[serde(default)]
+    pub folders: BTreeMap<String, EmmyrcFolderEnvironment>,
+    #[serde(skip)]
+    #[schemars(skip)]
+    pub(crate) folder_keys: BTreeMap<String, String>,
+    #[serde(skip)]
+    #[schemars(skip)]
+    pub(crate) folder_errors: Vec<(String, String)>,
+}
+
+impl EmmyrcEnvironments {
+    pub(crate) fn for_file(&self, file: &Path) -> Option<&EmmyrcFolderEnvironment> {
+        self.folders
+            .iter()
+            .filter(|(folder, _)| file.starts_with(folder))
+            .max_by_key(|(folder, _)| Path::new(folder).components().count())
+            .map(|(_, environment)| environment)
+    }
+}
+
+#[derive(Serialize, Deserialize, Debug, JsonSchema, Clone)]
+pub struct EmmyrcEnvironmentProvider {
+    pub source: String,
+    pub version: String,
+}
+
+#[derive(Serialize, Deserialize, Debug, JsonSchema, Clone)]
+#[serde(untagged)]
+pub enum EmmyrcFolderEnvironment {
+    Type(String),
+    Provider {
+        provider: String,
+        #[serde(rename = "type")]
+        type_name: String,
+    },
 }

@@ -20,6 +20,25 @@ impl Checker for UndefinedGlobal {
         let tree = semantic_model.syntax_tree();
         let root = tree.map(|t| t.get_red_root());
         for use_ in uses {
+            let offset = use_.syntax.get_range().start();
+            if !semantic_model.lexical_environment_name(&use_.name, offset)
+                && let Some(environment) = semantic_model.environment_at(offset)
+            {
+                if !environment.is_unknown()
+                    && !environment.is_any()
+                    && !context.is_global_disabled(use_.name.as_str())
+                    && semantic_model
+                        .environment_member(&environment, &use_.name)
+                        .is_none()
+                {
+                    context.add_diagnostic(
+                        DiagnosticCode::UndefinedGlobal,
+                        use_.syntax.get_range(),
+                        t!("undefined global variable: `%{name}`", name = use_.name),
+                    );
+                }
+                continue;
+            }
             // A definition position (assignment target, parent is AssignStat) is not a reference; skip it.
             if let Some(root) = &root
                 && let Some(node) = use_.syntax.to_node_from_root(root)

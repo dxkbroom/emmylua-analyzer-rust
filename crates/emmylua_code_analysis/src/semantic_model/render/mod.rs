@@ -603,6 +603,13 @@ impl<'a> TypeHumanizer<'a> {
         self.level = saved;
         w.write_char(')')?;
 
+        if let Some(environment) = fun.environment() {
+            w.write_str(" [env(")?;
+            self.level = self.child_level();
+            self.write_type(environment, w)?;
+            self.level = saved;
+            w.write_str(")]")?;
+        }
         let ret = fun.get_ret();
         if ret.is_nil() || matches!(ret, LuaType::Unknown) {
             return Ok(());

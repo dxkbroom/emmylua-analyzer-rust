@@ -38,7 +38,7 @@ pub use locale::get_locale_code;
 use lsp_types::Uri;
 pub use resources::get_best_resources_dir;
 pub use resources::load_resource_from_include_dir;
-use resources::{load_resource_addon, load_resource_std};
+use resources::load_resource_std;
 pub use semantic_db::*;
 /// Semantic model entry point.
 pub use semantic_model::SemanticModel;
@@ -113,42 +113,95 @@ impl EmmyLuaAnalysis {
         self.update_files_by_path(files);
     }
 
-    /// Register a library workspace for each built-in addon of the effective test framework
-    /// (`emmyrc.test`, including auto-detection) and return the addon files to load.
-    ///
-    /// Addons live in library workspaces rather than std so a workspace reload drops them
-    /// again when the framework is turned off: `clear_non_std_workspaces` removes the roots
-    /// and `reload_workspace_files` removes files that are no longer listed.
-    pub fn add_test_framework_workspaces(&mut self) -> Vec<(PathBuf, Option<String>)> {
-        let Some(framework) = self.emmyrc.test.effective_framework() else {
-            return Vec::new();
-        };
-        let resources_root = self
+    /// Register each configured provider release as a separate definition workspace.
+    pub fn add_environment_provider_workspaces(&mut self) -> Vec<(PathBuf, Option<String>)> {
+        let resource_root = self
             .resources_root
             .clone()
             .unwrap_or_else(get_best_resources_dir);
-        let mut result = Vec::new();
-        for addon in framework.addons() {
-            let (root, files) = load_resource_addon(&resources_root, *addon);
-            log::info!("add {} addon workspace: {:?}", addon.dir_name(), root);
-            self.db
-                .add_library_workspace(&WorkspaceFolder::new(root, true));
-            result.extend(
-                files
-                    .into_iter()
-                    .map(|file| (PathBuf::from(file.path), Some(file.content))),
-            );
+        self.db.environment_providers.clear();
+        self.db.environment_provider_errors.clear();
+        let providers = self.emmyrc.workspace.environments.providers.clone();
+        let mut files = Vec::new();
+        let mut roots = std::collections::HashSet::new();
+        for (alias, selection) in providers {
+            match resources::environment::load_provider(&resource_root, &selection) {
+                Ok((releases, guard)) => {
+                    let mut entries = Vec::new();
+                    for release in releases {
+                        if roots.insert(release.root.clone()) {
+                            self.db
+                                .add_library_workspace(&WorkspaceFolder::new(release.root, true));
+                            files.extend(release.files.into_iter().map(LuaFileInfo::into_tuple));
+                        }
+                        entries.push(resources::environment::SelectedRelease {
+                            entry: release.entry,
+                            version: release.version,
+                        });
+                    }
+                    self.db.environment_providers.insert(
+                        alias,
+                        resources::environment::SelectedProvider {
+                            releases: entries,
+                            guard,
+                        },
+                    );
+                }
+                Err(message) => {
+                    self.db.environment_provider_errors.insert(alias, message);
+                }
+            }
         }
-        result
+        files
     }
 
-    /// Load the built-in addons of the effective test framework (see
-    /// [`Self::add_test_framework_workspaces`]).
-    pub fn load_test_framework_addons(&mut self) {
-        let files = self.add_test_framework_workspaces();
-        if !files.is_empty() {
-            self.update_files_by_path(files);
+    pub fn environment_configuration_errors(&self) -> Vec<(String, String)> {
+        let environments = &self.emmyrc.workspace.environments;
+        let mut errors = environments.folder_errors.clone();
+        errors.extend(
+            self.db
+                .environment_provider_errors
+                .iter()
+                .map(|(alias, message)| {
+                    (
+                        alias.clone(),
+                        format!("workspace.environments.providers.{alias}: {message}"),
+                    )
+                }),
+        );
+        for (folder, environment) in &environments.folders {
+            let EmmyrcFolderEnvironment::Provider {
+                provider,
+                type_name,
+            } = environment
+            else {
+                continue;
+            };
+            let message = if !environments.providers.contains_key(provider) {
+                Some(format!(
+                    "unknown environment provider selection {provider:?}"
+                ))
+            } else if let Some(selection) = self.db.environment_providers.get(provider) {
+                let missing = selection.releases.iter().any(|release| {
+                    let definition = file_path_to_uri(&release.entry)
+                        .and_then(|uri| self.db.lookup_file_id(&uri))
+                        .and_then(|file| self.semantic_model(file).resolve_type_def(type_name));
+                    definition.is_none()
+                });
+                missing.then(|| format!("provider {provider:?} does not export {type_name:?} for every selected release"))
+            } else {
+                None
+            };
+            if let Some(message) = message {
+                let key = environments.folder_keys.get(folder).unwrap_or(folder);
+                errors.push((
+                    key.clone(),
+                    format!("workspace.environments.folders.{key}: {message}"),
+                ));
+            }
         }
+        errors.sort();
+        errors
     }
 
     pub fn get_file_id(&self, uri: &Uri) -> Option<FileId> {

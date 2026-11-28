@@ -1,0 +1,28 @@
+---@meta _
+
+---@alias (internal) BustedBlock (fun(name: string, fn: fun())) | (fun(fn: fun())) | (fun(name: string): fun(fn: fun()))
+
+---@class (internal) BustedEnv : global
+---@field describe BustedBlock Declares a group of tests.
+---@field context BustedBlock Alias of describe.
+---@field insulate BustedBlock Declares an isolated group of tests.
+---@field expose BustedBlock Declares a group whose global writes are exposed.
+---@field it BustedBlock Declares a test.
+---@field spec BustedBlock Alias of it.
+---@field test BustedBlock Alias of it.
+---@field before_each BustedBlock Runs before each test.
+---@field after_each BustedBlock Runs after each test.
+---@field lazy_setup BustedBlock Runs once before the first test.
+---@field lazy_teardown BustedBlock Runs once after the last test.
+---@field strict_setup BustedBlock Runs on entry to the group.
+---@field strict_teardown BustedBlock Runs on exit from the group.
+---@field setup BustedBlock Sets up a group of tests.
+---@field teardown BustedBlock Tears down a group of tests.
+---@field pending fun(name?: string, fn?: fun()) Declares a pending test.
+---@field finally fun(fn: fun()) Registers cleanup for the current test.
+---@field randomize fun(enable_or_seed?: boolean|number|string, seed?: number|string)
+---@field assert luassert
+---@field spy luassert.spy.module
+---@field stub luassert.stub.module
+---@field mock luassert.mock.module
+---@field match luassert.match

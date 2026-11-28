@@ -66,6 +66,15 @@ pub fn functions_compatible(
                 if !seen_pairs.insert(pair.clone()) {
                     continue;
                 }
+                if let (Some(required), Some(provided)) =
+                    (pair.actual.environment(), pair.expected.environment())
+                    && model.known_environment_mismatch(
+                        &unify::substitute(provided, &bindings),
+                        &unify::substitute(required, &bindings),
+                    )
+                {
+                    return false;
+                }
                 expand_function_pair(&pair, &mut bindings, &mut queue);
             }
             Constraint::Assign { source, target } => {

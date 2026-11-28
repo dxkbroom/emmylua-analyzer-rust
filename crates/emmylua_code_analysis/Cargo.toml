@@ -30,6 +30,7 @@ emmylua_diagnostic_macro.workspace = true
 # external
 serde.workspace = true
 serde_json.workspace = true
+semver.workspace = true
 lsp_types.workspace = true
 schemars.workspace = true
 rowan.workspace = true

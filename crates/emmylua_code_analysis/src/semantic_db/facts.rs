@@ -8,11 +8,12 @@ use std::str::FromStr;
 
 use emmylua_parser::{
     BinaryOperator, LuaAssignStat, LuaAst, LuaAstNode, LuaAstToken, LuaBlock, LuaCallExpr,
-    LuaChunk, LuaClosureExpr, LuaComment, LuaDocFieldKey, LuaDocGenericDeclList, LuaDocTag,
-    LuaDocTagAttributeUse, LuaDocTagDiagnostic, LuaDocTagField, LuaDocType, LuaDocTypeFlag,
-    LuaExpr, LuaFuncStat, LuaIfClauseStat, LuaIndexExpr, LuaIndexKey, LuaLiteralExpr,
-    LuaLiteralToken, LuaLocalStat, LuaNameExpr, LuaNameToken, LuaStat, LuaSyntaxId, LuaSyntaxKind,
-    LuaTableExpr, LuaTableField, LuaVarExpr, LuaVersionCondition, NumberResult, UnaryOperator,
+    LuaChunk, LuaClosureExpr, LuaComment, LuaDocEnvSpec, LuaDocFieldKey, LuaDocGenericDeclList,
+    LuaDocTag, LuaDocTagAttributeUse, LuaDocTagDiagnostic, LuaDocTagField, LuaDocType,
+    LuaDocTypeFlag, LuaExpr, LuaFuncStat, LuaIfClauseStat, LuaIndexExpr, LuaIndexKey,
+    LuaLiteralExpr, LuaLiteralToken, LuaLocalStat, LuaNameExpr, LuaNameToken, LuaStat, LuaSyntaxId,
+    LuaSyntaxKind, LuaTableExpr, LuaTableField, LuaVarExpr, LuaVersionCondition, NumberResult,
+    UnaryOperator,
 };
 use rowan::{TextRange, TextSize, WalkEvent};
 use smol_str::SmolStr;
@@ -59,11 +60,44 @@ fn doc_owner_has_function_value(owner: &LuaAst) -> bool {
     }
 }
 
+fn doc_owner_closure(owner: &LuaAst) -> Option<LuaClosureExpr> {
+    let mut closures = match owner {
+        LuaAst::LuaClosureExpr(closure) => return Some(closure.clone()),
+        LuaAst::LuaFuncStat(stat) => return stat.get_closure(),
+        LuaAst::LuaLocalFuncStat(stat) => return stat.get_closure(),
+        LuaAst::LuaLocalStat(stat) => stat.get_value_exprs().collect::<Vec<_>>(),
+        LuaAst::LuaAssignStat(stat) => stat.get_var_and_expr_list().1,
+        _ => return None,
+    }
+    .into_iter()
+    .filter_map(|expr| match expr {
+        LuaExpr::ClosureExpr(closure) => Some(closure),
+        _ => None,
+    });
+    let closure = closures.next()?;
+    closures.next().is_none().then_some(closure)
+}
+
 /// Doc annotation usage error (consumed by analyze_error checker; currently only `@field` without a `@class` context).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct AnnotationError {
     pub range: TextRange,
     pub message: SmolStr,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+pub struct EnvironmentSpec {
+    pub(crate) ty: LuaSyntaxId,
+    pub(crate) provider: Option<SmolStr>,
+}
+
+impl EnvironmentSpec {
+    pub(crate) fn from_doc(doc: LuaDocEnvSpec) -> Option<Self> {
+        Some(Self {
+            ty: doc.environment_type()?.get_syntax_id(),
+            provider: doc.provider().map(|provider| provider.get_value().into()),
+        })
+    }
 }
 
 impl DiagnosticDisable {
@@ -112,6 +146,10 @@ pub struct FileFacts {
     pub file_diagnostic_enabled: HashSet<DiagnosticCode>,
     /// Doc annotation usage errors (`@field` must be under a `@class`, etc.).
     pub annotation_errors: Vec<AnnotationError>,
+    pub(crate) chunk_environment: Option<EnvironmentSpec>,
+    pub(crate) closure_environments: HashMap<LuaSyntaxId, EnvironmentSpec>,
+    pub(crate) lexical_environment: bool,
+    pub(crate) has_callback_environment: bool,
     /// Generic parameter names declared without a constraint anywhere in this file.
     unconstrained_generic_names: HashSet<SmolStr>,
     /// Declared constraints for generic parameter names in this file
@@ -685,6 +723,11 @@ pub struct FactsBuilder {
     module_version_conds: Vec<LuaVersionCondition>,
     /// Doc annotation usage errors (`@field` must be under a `@class`, etc.).
     annotation_errors: Vec<AnnotationError>,
+    chunk_environment: Option<EnvironmentSpec>,
+    closure_environments: HashMap<LuaSyntaxId, EnvironmentSpec>,
+    has_folder_environment: bool,
+    lexical_environment: bool,
+    first_chunk_statement: Option<TextSize>,
     /// `setmetatable(table, meta)` calls in declaration or member initializers.
     setmetatable_calls: Vec<(TextRange, LuaSyntaxId, LuaSyntaxId)>,
 }
@@ -1051,11 +1094,26 @@ impl FactsBuilder {
             module_visibility: ModuleVisibility::Public,
             module_version_conds: Vec::new(),
             annotation_errors: Vec::new(),
+            chunk_environment: None,
+            closure_environments: HashMap::new(),
+            has_folder_environment: false,
+            lexical_environment: false,
+            first_chunk_statement: None,
             setmetatable_calls: Vec::new(),
         }
     }
 
+    pub(crate) fn with_environment_context(mut self, folder: bool, lexical: bool) -> Self {
+        self.has_folder_environment = folder;
+        self.lexical_environment = lexical;
+        self
+    }
+
     pub fn build(mut self, chunk: &LuaChunk, text: &str) -> FileFacts {
+        self.first_chunk_statement = chunk
+            .get_block()
+            .and_then(|block| block.get_stats().next())
+            .map(|stat| stat.get_position());
         // One full tree walk: scopes/declarations/members + comments (namespace/using/type defs/---@type).
         // Namespace dependencies and ---@type ownership are resolved in post-processing (over collected Vecs, without re-walking the tree).
         for event in chunk.walk_descendants::<LuaAst>() {
@@ -1271,6 +1329,17 @@ impl FactsBuilder {
             file_diagnostic_disabled: self.file_diagnostic_disabled,
             file_diagnostic_enabled: self.file_diagnostic_enabled,
             annotation_errors: self.annotation_errors,
+            chunk_environment: self.chunk_environment,
+            closure_environments: self.closure_environments,
+            lexical_environment: self.lexical_environment,
+            has_callback_environment: text.contains("env")
+                && chunk.syntax().descendants().any(|node| {
+                    matches!(node.kind().into(), LuaSyntaxKind::DocTagParamEnv)
+                        || node.kind() == LuaSyntaxKind::DocEnvSpec.into()
+                            && node.parent().is_some_and(|parent| {
+                                parent.kind() == LuaSyntaxKind::TypeFun.into()
+                            })
+                }),
             setmetatable_calls: self.setmetatable_calls,
             unconstrained_generic_names,
             generic_param_constraints_by_name,
@@ -1511,6 +1580,73 @@ impl FactsBuilder {
                     {
                         self.doc_module_map
                             .insert(owner_syntax, SmolStr::new(string_token.get_value()));
+                    }
+                }
+                LuaDocTag::Env(tag) => {
+                    let Some(environment) = tag.environment().and_then(EnvironmentSpec::from_doc)
+                    else {
+                        continue;
+                    };
+                    let error = if tag.is_chunk() {
+                        if self
+                            .first_chunk_statement
+                            .is_some_and(|start| start < tag.get_position())
+                        {
+                            Some("a chunk environment must precede the first Lua statement")
+                        } else if self.chunk_environment.is_some() {
+                            Some("duplicate chunk environment")
+                        } else {
+                            self.chunk_environment = Some(environment);
+                            None
+                        }
+                    } else if let Some(closure) = owner.as_ref().and_then(doc_owner_closure) {
+                        if let std::collections::hash_map::Entry::Vacant(entry) =
+                            self.closure_environments.entry(closure.get_syntax_id())
+                        {
+                            entry.insert(environment);
+                            None
+                        } else {
+                            Some("duplicate function environment")
+                        }
+                    } else {
+                        Some("a function environment must annotate a single closure")
+                    };
+                    if let Some(message) = error {
+                        self.annotation_errors.push(AnnotationError {
+                            range: tag.get_range(),
+                            message: message.into(),
+                        });
+                    }
+                }
+                LuaDocTag::ParamEnv(tag) => {
+                    let (Some(name), Some(spec)) = (
+                        tag.parameter(),
+                        tag.environment().and_then(EnvironmentSpec::from_doc),
+                    ) else {
+                        continue;
+                    };
+                    let Some(owner) = owner_syntax
+                        .filter(|_| owner.as_ref().and_then(doc_owner_closure).is_some())
+                    else {
+                        self.annotation_errors.push(AnnotationError {
+                            range: tag.get_range(),
+                            message: "@paramenv must annotate a single function".into(),
+                        });
+                        continue;
+                    };
+                    let docs = self.signature_doc_map.entry(owner).or_default();
+                    let name = SmolStr::new(name.get_name_text());
+                    if docs
+                        .param_environments
+                        .iter()
+                        .any(|(param, _, _)| *param == name)
+                    {
+                        self.annotation_errors.push(AnnotationError {
+                            range: tag.get_range(),
+                            message: "duplicate parameter environment".into(),
+                        });
+                    } else {
+                        docs.param_environments.push((name, spec, tag.get_range()));
                     }
                 }
                 LuaDocTag::Param(param_tag) => {
@@ -2100,6 +2236,19 @@ impl FactsBuilder {
         }
     }
 
+    fn has_environment_at(&self, offset: TextSize) -> bool {
+        self.chunk_environment.is_some()
+            || self.has_folder_environment
+            || self
+                .closure_environments
+                .keys()
+                .any(|closure| closure.get_range().contains(offset))
+            || (self.lexical_environment
+                && self
+                    .find_visible_decl_before_offset("_ENV", offset)
+                    .is_some_and(|decl| !matches!(decl.kind, DeclKind::Global)))
+    }
+
     fn collect_assign_stat(&mut self, stat: &LuaAssignStat) {
         let (vars, value_exprs) = stat.get_var_and_expr_list();
         for (idx, var) in vars.iter().enumerate() {
@@ -2111,6 +2260,7 @@ impl FactsBuilder {
                     };
                     let name = name_token.get_name_text();
                     if name != "_"
+                        && !self.has_environment_at(name_expr.get_position())
                         && self
                             .find_visible_decl_before_offset(name, name_expr.get_position())
                             .is_none()
@@ -2149,9 +2299,10 @@ impl FactsBuilder {
             LuaVarExpr::NameExpr(name_expr) => {
                 if let Some(name_token) = name_expr.get_name_token() {
                     let name = name_token.get_name_text();
-                    if self
-                        .find_visible_decl_before_offset(name, name_expr.get_position())
-                        .is_none()
+                    if !self.has_environment_at(name_expr.get_position())
+                        && self
+                            .find_visible_decl_before_offset(name, name_expr.get_position())
+                            .is_none()
                     {
                         self.add_decl_with_value(
                             name.into(),
@@ -2728,6 +2879,10 @@ impl FactsBuilder {
                     ModuleExport::Decl {
                         decl: decl.id.clone(),
                         name: name.into(),
+                    }
+                } else if self.has_environment_at(offset) {
+                    ModuleExport::Expr {
+                        value_syntax: expr.get_syntax_id(),
                     }
                 } else {
                     ModuleExport::Global { name: name.into() }

@@ -444,6 +444,20 @@ pub fn parse_fun_type(p: &mut LuaDocParser) -> DocParseResult {
 
     expect_token(p, LuaTokenKind::TkRightParen)?;
 
+    if p.current_token() == LuaTokenKind::TkLeftBracket
+        && p.current_line_tail()[1..]
+            .trim_start()
+            .strip_prefix("env")
+            .is_some_and(|tail| tail.trim_start().starts_with('('))
+    {
+        p.bump();
+        expect_token(p, LuaTokenKind::TkName)?;
+        expect_token(p, LuaTokenKind::TkLeftParen)?;
+        parse_env_spec(p)?;
+        expect_token(p, LuaTokenKind::TkRightParen)?;
+        expect_token(p, LuaTokenKind::TkRightBracket)?;
+    }
+
     if p.current_token() == LuaTokenKind::TkColon {
         p.bump();
 
@@ -452,6 +466,25 @@ pub fn parse_fun_type(p: &mut LuaDocParser) -> DocParseResult {
     }
 
     Ok(m.complete(p))
+}
+
+pub(super) fn parse_env_spec(p: &mut LuaDocParser) -> DocParseResult {
+    let spec = p.mark(LuaSyntaxKind::DocEnvSpec);
+    if p.current_token_text() == "provider"
+        && p.current_line_tail()["provider".len()..]
+            .trim_start()
+            .starts_with('(')
+    {
+        p.bump();
+        expect_token(p, LuaTokenKind::TkLeftParen)?;
+        expect_token(p, LuaTokenKind::TkString)?;
+        expect_token(p, LuaTokenKind::TkComma)?;
+        parse_type(p)?;
+        expect_token(p, LuaTokenKind::TkRightParen)?;
+    } else {
+        parse_type(p)?;
+    }
+    Ok(spec.complete(p))
 }
 
 fn parse_fun_return_list(p: &mut LuaDocParser) -> DocParseResult {

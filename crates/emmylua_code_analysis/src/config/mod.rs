@@ -8,13 +8,13 @@ use std::{collections::HashMap, path::Path};
 
 pub use config_loader::{load_configs, load_configs_raw};
 pub use configs::{
-    BUSTED_CONFIG_FILE, DiagnosticSeveritySetting, DocSyntax, EmmyLibraryConfig, EmmyLibraryItem,
-    EmmyrcCodeAction, EmmyrcCodeLens, EmmyrcCompletion, EmmyrcDiagnostic, EmmyrcDoc,
-    EmmyrcDocumentColor, EmmyrcExternalTool, EmmyrcFilenameConvention, EmmyrcHover,
-    EmmyrcInlayHint, EmmyrcInlineValues, EmmyrcLuaVersion, EmmyrcReference, EmmyrcReformat,
-    EmmyrcResource, EmmyrcRuntime, EmmyrcSemanticToken, EmmyrcSignature, EmmyrcStrict, EmmyrcTest,
-    EmmyrcTestFramework, EmmyrcWorkspace, EmmyrcWorkspaceModuleMap, EmmyrcWorkspacePathConfig,
-    EmmyrcWorkspacePathItem, TestFrameworkAddon,
+    DiagnosticSeveritySetting, DocSyntax, EmmyLibraryConfig, EmmyLibraryItem, EmmyrcCodeAction,
+    EmmyrcCodeLens, EmmyrcCompletion, EmmyrcDiagnostic, EmmyrcDoc, EmmyrcDocumentColor,
+    EmmyrcEnvironmentProvider, EmmyrcEnvironments, EmmyrcExternalTool, EmmyrcFilenameConvention,
+    EmmyrcFolderEnvironment, EmmyrcHover, EmmyrcInlayHint, EmmyrcInlineValues, EmmyrcLuaVersion,
+    EmmyrcReference, EmmyrcReformat, EmmyrcResource, EmmyrcRuntime, EmmyrcSemanticToken,
+    EmmyrcSignature, EmmyrcStrict, EmmyrcWorkspace, EmmyrcWorkspaceModuleMap,
+    EmmyrcWorkspacePathConfig, EmmyrcWorkspacePathItem,
 };
 use emmylua_parser::{LuaFeaturesSet, LuaLanguageLevel, ParserConfig, SpecialFunction};
 use rowan::NodeCache;
@@ -64,8 +64,6 @@ pub struct Emmyrc {
     pub doc: EmmyrcDoc,
     #[serde(default)]
     pub format: EmmyrcReformat,
-    #[serde(default)]
-    pub test: EmmyrcTest,
 }
 
 impl Emmyrc {
@@ -147,19 +145,26 @@ impl Emmyrc {
             .collect()
     }
 
-    /// Auto-detect the test framework (e.g. a `.busted` file) from the main workspace roots.
-    /// Library folders are ignored. No-op when `test.framework` is configured.
-    pub fn detect_test_framework(&mut self, workspace_folders: &[crate::WorkspaceFolder]) {
-        self.test.detect_framework(
-            workspace_folders
-                .iter()
-                .filter(|folder| !folder.is_library)
-                .map(|folder| folder.root.as_path()),
-        );
-    }
-
     pub fn pre_process_emmyrc(&mut self, workspace_root: &Path) {
         let mut context = PreProcessContext::new(workspace_root.to_path_buf());
+
+        let environments = &mut self.workspace.environments;
+        let mut folders = std::collections::BTreeMap::new();
+        for (key, environment) in std::mem::take(&mut environments.folders) {
+            let path = pre_process::normalize_environment_folder(&context.pre_process_path(&key));
+            match folders.entry(path.clone()) {
+                std::collections::btree_map::Entry::Vacant(entry) => {
+                    entry.insert(environment);
+                    environments.folder_keys.entry(path).or_insert(key);
+                }
+                std::collections::btree_map::Entry::Occupied(_) => {
+                    environments
+                        .folder_errors
+                        .push((key, format!("duplicate environment folder rule for {path}")));
+                }
+            }
+        }
+        environments.folders = folders;
 
         self.workspace.workspace_roots =
             context.process_and_dedup_string(self.workspace.workspace_roots.iter());

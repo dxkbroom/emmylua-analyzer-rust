@@ -286,7 +286,17 @@ fn check_assign(
     for (var, expr) in vars.iter().zip(exprs.iter()) {
         match var {
             LuaVarExpr::NameExpr(name_expr) => {
-                let Some(decl_id) = semantic_model.resolve_name(name_expr.get_position()) else {
+                let offset = name_expr.get_position();
+                if let Some(name) = name_expr.get_name_text()
+                    && !semantic_model.lexical_environment_name(&name, offset)
+                    && let Some(environment) = semantic_model.environment_at(offset)
+                {
+                    if let Some(member) = semantic_model.environment_member(&environment, &name) {
+                        check_value_against(context, semantic_model, &member.typ, expr);
+                    }
+                    continue;
+                }
+                let Some(decl_id) = semantic_model.resolve_name(offset) else {
                     // `---@type C` on the next line before `_ = c`: `_` is not in facts, so the comment attaches directly to the assignment statement.
                     if name_expr.get_text() == "_"
                         && let Some(target) = preceding_doc_type_target(semantic_model, stat)

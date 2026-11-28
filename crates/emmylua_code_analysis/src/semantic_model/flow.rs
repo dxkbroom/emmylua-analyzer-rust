@@ -3679,24 +3679,33 @@ fn resolve_callee_closure(
             resolve_callable_closure(model, decl)
         }
         LuaExpr::IndexExpr(index_expr) => {
-            let member_id = model.resolve_member(&index_expr)?.member_id?;
-            let SemanticId::Member(key) = &member_id else {
+            if let Some(closure) = model
+                .resolve_member(&index_expr)
+                .and_then(|member| member.member_id)
+                .and_then(|member| resolve_callable_closure(model, member))
+            {
+                return Some(closure);
+            }
+            let prefix = index_expr.get_prefix_expr()?;
+            let LuaExpr::NameExpr(name) = &prefix else {
                 return None;
             };
-            let member_file = key.file_id;
-            let member = model.file_facts_of(member_file)?.member_by_id(&member_id)?;
-            let value_syntax = member.value_syntax?;
-            let tree = model.syntax_tree_of(member_file)?;
-            let node = value_syntax.to_node_from_root(&tree.get_red_root())?;
-            match LuaExpr::cast(node)? {
-                LuaExpr::ClosureExpr(_) => Some((member_file, value_syntax)),
-                // `M.f = local_fn`: follow the local alias chain.
-                LuaExpr::NameExpr(name_expr) if member_file == model.file_id() => {
-                    let decl = model.resolve_name(name_expr.get_position())?;
-                    resolve_callable_closure(model, decl)
-                }
-                _ => None,
+            let offset = name.get_position();
+            if model.lexical_environment_name(&name.get_name_text()?, offset) {
+                return None;
             }
+            let environment = model.environment_at(offset)?;
+            let receiver = model.environment_member(&environment, &name.get_name_text()?)?;
+            let key = member_key_from_index_expr(model, &index_expr)?;
+            super::member::member_infos_with_key_mode(
+                model,
+                &receiver.typ,
+                &key,
+                super::member::MemberCollectMode::AllDefinitions,
+            )
+            .into_iter()
+            .filter_map(|member| member.id)
+            .find_map(|member| resolve_callable_closure(model, member))
         }
         _ => None,
     }

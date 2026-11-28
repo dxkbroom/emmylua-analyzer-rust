@@ -620,6 +620,19 @@ impl<'a> InferVm<'a> {
                 LuaType::Variadic(Rc::new(VariadicType::Repeat(LuaType::Unknown)))
             }));
         }
+        if !self.model.lexical_environment_name(name, offset)
+            && let Some(environment) = self.model.environment_at(offset)
+        {
+            return match self.model.environment_member(&environment, name) {
+                Some(member) => Value {
+                    ty: member.typ,
+                    owner: member.id,
+                    closure_syntax: None,
+                    receiver: None,
+                },
+                None => Value::plain(LuaType::Unknown),
+            };
+        }
         // Local declaration.
         if let Some(decl) = self.model.resolve_name(offset) {
             // Closure param: look up the environment.
@@ -2877,6 +2890,7 @@ impl<'a> InferVm<'a> {
                 .find(|(param_name, _)| param_name == name)
                 .map(|(_, syntax)| self.model.project_doc_type_in_scope(*syntax, scope))
                 .unwrap_or(LuaType::Any);
+            ty = self.model.apply_parameter_environment(signature, name, ty);
             if docs.nullable_params.iter().any(|n| n == name) {
                 ty = LuaType::make_nullable(ty);
             }
@@ -2907,14 +2921,21 @@ impl<'a> InferVm<'a> {
         } else {
             AsyncState::None
         };
-        Some(LuaFunctionType::new(
-            async_state,
-            signature.is_method,
-            is_variadic,
-            params,
-            ret,
-            Some(scope.templates.clone()),
-        ))
+        Some(
+            LuaFunctionType::new(
+                async_state,
+                signature.is_method,
+                is_variadic,
+                params,
+                ret,
+                Some(scope.templates.clone()),
+            )
+            .with_environment(
+                self.model
+                    .model_for(signature.file_id)
+                    .environment_at(signature.closure_syntax.get_range().start()),
+            ),
+        )
     }
 
     /// Multi-return projection: a single return keeps its type; multiple / variadic returns
@@ -3173,6 +3194,26 @@ impl<'a> InferVm<'a> {
             ret,
             Some(scope.templates.clone()),
         );
+        if let Some(doc) = func.environment() {
+            let environment = if doc.provider().is_some() {
+                crate::semantic_db::facts::EnvironmentSpec::from_doc(doc).map(|spec| {
+                    self.model
+                        .model_for(scope.file_id)
+                        .project_environment(&spec)
+                })
+            } else {
+                doc.environment_type().map(|ty| {
+                    let projected = self.model.project_doc_type_node(&ty, scope);
+                    if matches!(&projected, LuaType::Ref(id) | LuaType::Def(id) if self.model.type_def_of(id).is_none())
+                        && let Some(spec) = crate::semantic_db::facts::EnvironmentSpec::from_doc(doc)
+                    {
+                        return self.model.model_for(scope.file_id).project_environment(&spec);
+                    }
+                    projected
+                })
+            };
+            fun = fun.with_environment(environment);
+        }
         if has_own_generics {
             fun = reassign_function_generics_to_func_ids(fun);
         }
@@ -3599,22 +3640,25 @@ pub(crate) fn replace_self_type(ty: &LuaType, self_ty: &LuaType) -> LuaType {
                 .collect(),
             tuple.status,
         ))),
-        DocFunction(fun) => DocFunction(Rc::new(LuaFunctionType::new(
-            fun.get_async_state(),
-            fun.is_colon_define(),
-            fun.is_variadic(),
-            fun.get_params()
-                .iter()
-                .map(|(name, ty)| {
-                    (
-                        name.clone(),
-                        ty.as_ref().map(|t| replace_self_type(t, self_ty)),
-                    )
-                })
-                .collect(),
-            replace_self_type(fun.get_ret(), self_ty),
-            Some(fun.get_generic_params().to_vec()),
-        ))),
+        DocFunction(fun) => DocFunction(Rc::new(
+            LuaFunctionType::new(
+                fun.get_async_state(),
+                fun.is_colon_define(),
+                fun.is_variadic(),
+                fun.get_params()
+                    .iter()
+                    .map(|(name, ty)| {
+                        (
+                            name.clone(),
+                            ty.as_ref().map(|t| replace_self_type(t, self_ty)),
+                        )
+                    })
+                    .collect(),
+                replace_self_type(fun.get_ret(), self_ty),
+                Some(fun.get_generic_params().to_vec()),
+            )
+            .with_environment(fun.environment().map(|ty| replace_self_type(ty, self_ty))),
+        )),
         Object(object) => Object(Rc::new(LuaObjectType::new_with_fields(
             object
                 .get_fields()
@@ -4803,7 +4847,11 @@ pub(crate) fn reassign_function_generics_to_func_ids(fun: LuaFunctionType) -> Lu
         fun.is_variadic(),
         params,
         ret,
-        Some(func_generics),
+        Some(func_generics.clone()),
+    )
+    .with_environment(
+        fun.environment()
+            .map(|ty| bind_signature_generics(ty, &func_generics)),
     )
 }
 
@@ -4976,14 +5024,20 @@ pub(crate) fn bind_signature_generics(ty: &LuaType, generics: &[GenericTpl]) -> 
                 })
                 .collect();
             let ret = bind_signature_generics(fun.get_ret(), generics);
-            LuaType::DocFunction(Rc::new(LuaFunctionType::new(
-                fun.get_async_state(),
-                fun.is_colon_define(),
-                fun.is_variadic(),
-                params,
-                ret,
-                Some(fun.get_generic_params().to_vec()),
-            )))
+            LuaType::DocFunction(Rc::new(
+                LuaFunctionType::new(
+                    fun.get_async_state(),
+                    fun.is_colon_define(),
+                    fun.is_variadic(),
+                    params,
+                    ret,
+                    Some(fun.get_generic_params().to_vec()),
+                )
+                .with_environment(
+                    fun.environment()
+                        .map(|ty| bind_signature_generics(ty, generics)),
+                ),
+            ))
         }
         _ => ty.clone(),
     }

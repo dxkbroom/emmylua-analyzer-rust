@@ -59,7 +59,17 @@ pub(crate) fn build_file_facts(db: &SemanticDatabase, file_id: FileId, text: &st
         .get_syntax_tree(&file_id)
         .expect("syntax tree must be built before read");
     let chunk = tree.get_chunk_node();
-    FactsBuilder::new(file_id, workspace_id).build(&chunk, text)
+    let (folder_environment, lexical_environment) = db.config().map_or((false, false), |config| {
+        let folder = db
+            .file_path(file_id)
+            .is_some_and(|path| config.workspace.environments.for_file(&path).is_some());
+        let lexical = !config.runtime.version.is_luajit()
+            && config.runtime.version != crate::EmmyrcLuaVersion::Lua51;
+        (folder, lexical)
+    });
+    FactsBuilder::new(file_id, workspace_id)
+        .with_environment_context(folder_environment, lexical_environment)
+        .build(&chunk, text)
 }
 
 /// Rebuild all write-time caches from the current inputs.
@@ -304,7 +314,18 @@ pub(crate) fn resolve_type_def_locations(
     if !defs.is_empty() {
         return defs;
     }
-    find_global_types(db, &bare_name)
+    let defs = find_global_types(db, &bare_name);
+    if !defs.is_empty() || db.environment_providers.is_empty() {
+        return defs;
+    }
+    let Some(provider) = db.active_environment_provider(file_id) else {
+        return defs;
+    };
+    let workspaces = db.provider_workspaces(provider);
+    if let [workspace] = workspaces.as_slice() {
+        return find_internal_types(db, *workspace, &bare_name);
+    }
+    defs
 }
 
 /// Resolve a named type in the current file scope (mirrors the old `find_type_decl` order):
@@ -1343,7 +1364,7 @@ pub(crate) fn module_file_of(
     config: &Emmyrc,
     module_name: SmolStr,
 ) -> Option<FileId> {
-    module_file_in_root(db, config, module_name, None)
+    module_file_in_root(db, config, module_name, None, None)
 }
 
 /// Prefer the caller's most specific configured root, even when multiple roots
@@ -1354,10 +1375,43 @@ pub(crate) fn module_file_from(
     module_name: SmolStr,
     caller: FileId,
 ) -> Option<FileId> {
+    module_files_from(db, config, module_name, caller)
+        .into_iter()
+        .next()
+}
+
+pub(crate) fn module_files_from(
+    db: &SemanticDatabase,
+    config: &Emmyrc,
+    module_name: SmolStr,
+    caller: FileId,
+) -> Vec<FileId> {
     let root = db
         .file_path(caller)
         .and_then(|path| find_workspace_root(db.workspace_roots(), &path).map(|(_, root)| root));
-    module_file_in_root(db, config, module_name, root.as_deref())
+    if let Some(file) = module_file_in_root(
+        db,
+        config,
+        module_name.clone(),
+        root.as_deref(),
+        Some(caller),
+    ) {
+        return vec![file];
+    }
+    let Some(provider) = db.active_environment_provider(caller) else {
+        return Vec::new();
+    };
+    let workspaces = db.provider_workspaces(provider);
+    if workspaces.len() < 2 {
+        return Vec::new();
+    }
+    // A range provides a native module only when every selected release has it.
+    let name = map_module_name(config, &module_name);
+    workspaces
+        .into_iter()
+        .map(|workspace| workspace_module_index_for(db, workspace).exact(&name, None))
+        .collect::<Option<Vec<_>>>()
+        .unwrap_or_default()
 }
 
 fn map_module_name(config: &Emmyrc, name: &str) -> String {
@@ -1375,7 +1429,12 @@ fn module_file_in_root(
     config: &Emmyrc,
     module_name: SmolStr,
     source_root: Option<&Path>,
+    caller: Option<FileId>,
 ) -> Option<FileId> {
+    let caller_workspace = caller.and_then(|file| file_workspace_id(db, file));
+    let selected_provider = caller
+        .and_then(|file| db.active_environment_provider(file))
+        .map(|provider| db.provider_workspaces(provider));
     let name = module_name.replace(['\\', '/'], ".");
     let raw = module_name.replace('\\', "/");
     let literal = map_module_name(config, &raw);
@@ -1390,6 +1449,13 @@ fn module_file_in_root(
             .iter()
             .enumerate()
             .filter_map(|(order, &ws_id)| {
+                if !db.environment_providers.is_empty()
+                    && db.is_provider_workspace(ws_id)
+                    && caller_workspace != Some(ws_id)
+                    && !matches!(selected_provider.as_deref(), Some([selected]) if *selected == ws_id)
+                {
+                    return None;
+                }
                 let index = workspace_module_index_for(db, ws_id);
                 let file_id = find(index)?;
                 Some((index.root_preference(file_id, source_root), order, file_id))
@@ -2430,7 +2496,7 @@ pub(crate) fn lower_doc_type_node(
                 0
             };
             let is_variadic = is_variadic;
-            TypeShell::from_function(
+            let shell = TypeShell::from_function(
                 params,
                 param_names,
                 returns,
@@ -2439,7 +2505,12 @@ pub(crate) fn lower_doc_type_node(
                 async_state,
                 false,
                 is_variadic,
-            )
+            );
+            if let Some(environment) = func_type.environment() {
+                shell.with_function_environment(file, environment.get_syntax_id())
+            } else {
+                shell
+            }
         }
         LuaDocType::Binary(binary) => {
             let op = binary.get_op_token().map(|token| token.get_op());

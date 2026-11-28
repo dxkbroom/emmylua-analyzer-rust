@@ -12,6 +12,7 @@ pub mod type_eval;
 mod access;
 mod builtin;
 mod doc_types;
+mod environment;
 mod prelude;
 mod signature;
 mod types;
